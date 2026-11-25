@@ -9171,6 +9171,13 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             ..Default::default()
         };
         RegisterClassExW(&class);
+        // ztrx: `VICTORY_WINDOW_SIZE=WxH` (the window's client size; the picture is scaled to it)
+        // and `VICTORY_WINDOW_POS=top-right` (the screen's top-right corner): a small window out
+        // of the way while the rest of the screen is used
+        let (width, height) = std::env::var("VICTORY_WINDOW_SIZE")
+            .ok()
+            .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))))
+            .unwrap_or((width, height));
         let mut rect = RECT {
             left: 0,
             top: 0,
@@ -9178,15 +9185,24 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             bottom: height as i32,
         };
         AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, false)?;
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        let (x, y) = match std::env::var("VICTORY_WINDOW_POS").as_deref().map(str::trim) {
+            Ok("top-right") => {
+                let mut work = RECT::default();
+                let ok = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok();
+                if ok { ((work.right - w).max(work.left), work.top) } else { (CW_USEDEFAULT, CW_USEDEFAULT) }
+            }
+            _ => (CW_USEDEFAULT, CW_USEDEFAULT),
+        };
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
             w!("VIctory"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
+            x,
+            y,
+            w,
+            h,
             None,
             None,
             Some(instance.into()),

@@ -12,6 +12,60 @@ pub fn set_main_image(base: usize) {
     MAIN_IMAGE_BASE.store(base, Ordering::Release);
 }
 
+/// ztrx: the title's hang watchdog. A thread of the title (title+0x2215ea0,
+/// looping at +0x2215b6c) looks at up to 64 other threads' last sign of
+/// life and, when one is older than a limit (`vucomiss xmm8, xmm7; jae` at
+/// +0x2215bd8), calls the crash callback (+0x23cf620), which stores to
+/// address 0 on purpose (code 0x4D8BD421). Under translation a frame takes
+/// seconds where the console takes 33 ms, threads that wait on the GPU look
+/// hung, and the title ended itself in runs 4 times out of 6. The jump is
+/// made two `nop`s, only where the code is the build's exactly (another
+/// build is left alone). `VICTORY_WATCHDOG=1` keeps the watchdog.
+#[cfg(windows)]
+pub fn quiet_watchdog(base: usize) {
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if std::env::var_os("VICTORY_WATCHDOG").is_some_and(|v| v == "1") {
+        tracing::info!("the title's hang watchdog is kept (VICTORY_WATCHDOG=1)");
+        return;
+    }
+    const RVA: usize = 0x2215bd4;
+    const CODE: [u8; 13] = [0x84, 0xC0, 0x74, 0x06, 0xC5, 0x78, 0x2E, 0xC7, 0x73, 0x2E, 0x48, 0xFF, 0xC7];
+    let at = base + RVA;
+    let mut found = [0u8; 13];
+    // SAFETY: the title image is mapped whole from `base`; a read of its
+    // code through the kernel fails cleanly if it is not.
+    let read = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+            GetCurrentProcess(),
+            at as *const _,
+            found.as_mut_ptr().cast(),
+            found.len(),
+            std::ptr::null_mut(),
+        )
+    } != 0;
+    if !read || found != CODE {
+        tracing::info!("the title's hang watchdog is not where this build has it: left as it is");
+        return;
+    }
+    let jump = (at + 8) as *mut u8;
+    let mut old = 0;
+    // SAFETY: two bytes of the title's own code, made writable for the
+    // store and given their protection back.
+    unsafe {
+        if VirtualProtect(jump.cast(), 2, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+            tracing::warn!("the title's hang watchdog could not be quieted (protection)");
+            return;
+        }
+        jump.write(0x90);
+        jump.add(1).write(0x90);
+        VirtualProtect(jump.cast(), 2, old, &mut old);
+        FlushInstructionCache(GetCurrentProcess(), jump.cast(), 2);
+    }
+    tracing::info!("the title's hang watchdog is quieted: a slow frame no longer ends the title");
+}
+
 pub fn main_image() -> Option<usize> {
     match MAIN_IMAGE_BASE.load(Ordering::Acquire) {
         0 => None,

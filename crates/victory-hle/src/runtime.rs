@@ -13,57 +13,65 @@ pub fn set_main_image(base: usize) {
 }
 
 /// ztrx: the title's hang watchdog. A thread of the title (title+0x2215ea0,
-/// looping at +0x2215b6c) looks at up to 64 other threads' last sign of
-/// life and, when one is older than a limit (`vucomiss xmm8, xmm7; jae` at
-/// +0x2215bd8), calls the crash callback (+0x23cf620), which stores to
-/// address 0 on purpose (code 0x4D8BD421). Under translation a frame takes
-/// seconds where the console takes 33 ms, threads that wait on the GPU look
-/// hung, and the title ended itself in runs 4 times out of 6. The jump is
-/// made two `nop`s, only where the code is the build's exactly (another
-/// build is left alone). `VICTORY_WATCHDOG=1` keeps the watchdog.
+/// the loop at +0x2215a80) ends the title on purpose (a store to address 0,
+/// after its crash callback) in three places:
+///
+/// - a watched thread's last sign of life older than a limit (`vucomiss
+///   xmm8, xmm7; jae` at +0x2215bd8);
+/// - the title's heartbeat (title+0x71b6338) unchanged for 30 one-second
+///   looks (`dec ebp; je` at +0x2215c6e, and in the loop's second form at
+///   +0x2215d82).
+///
+/// Under translation a frame takes seconds where the console takes 33 ms:
+/// threads that wait on the GPU look hung and loading goes past 30 s without
+/// a beat, and the title ended itself in most runs. Each jump is made two
+/// `nop`s (the loops go on looking), only where the code is this build's
+/// exactly: another build is left alone. `VICTORY_WATCHDOG=1` keeps them.
 #[cfg(windows)]
 pub fn quiet_watchdog(base: usize) {
-    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Diagnostics::Debug::{FlushInstructionCache, ReadProcessMemory};
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     if std::env::var_os("VICTORY_WATCHDOG").is_some_and(|v| v == "1") {
         tracing::info!("the title's hang watchdog is kept (VICTORY_WATCHDOG=1)");
         return;
     }
-    const RVA: usize = 0x2215bd4;
-    const CODE: [u8; 13] = [0x84, 0xC0, 0x74, 0x06, 0xC5, 0x78, 0x2E, 0xC7, 0x73, 0x2E, 0x48, 0xFF, 0xC7];
-    let at = base + RVA;
-    let mut found = [0u8; 13];
-    // SAFETY: the title image is mapped whole from `base`; a read of its
-    // code through the kernel fails cleanly if it is not.
-    let read = unsafe {
-        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
-            GetCurrentProcess(),
-            at as *const _,
-            found.as_mut_ptr().cast(),
-            found.len(),
-            std::ptr::null_mut(),
-        )
-    } != 0;
-    if !read || found != CODE {
-        tracing::info!("the title's hang watchdog is not where this build has it: left as it is");
-        return;
-    }
-    let jump = (at + 8) as *mut u8;
-    let mut old = 0;
-    // SAFETY: two bytes of the title's own code, made writable for the
-    // store and given their protection back.
-    unsafe {
-        if VirtualProtect(jump.cast(), 2, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
-            tracing::warn!("the title's hang watchdog could not be quieted (protection)");
+    // (where the code starts, its bytes, the offset of the jump in them)
+    const SITES: [(usize, &[u8], usize); 3] = [
+        (0x2215bd4, &[0x84, 0xC0, 0x74, 0x06, 0xC5, 0x78, 0x2E, 0xC7, 0x73, 0x2E, 0x48, 0xFF, 0xC7], 8),
+        (0x2215c69, &[0x49, 0x39, 0xC7, 0x75, 0xD6, 0xFF, 0xCD, 0x74, 0x04, 0x89, 0xEB, 0xEB, 0xCB, 0x31, 0xDB, 0xEB, 0x9C], 7),
+        (0x2215d7d, &[0x49, 0x39, 0xCF, 0x75, 0x38, 0xFF, 0xCD, 0x74, 0x04, 0x89, 0xE8, 0xEB, 0x2D, 0xE8, 0xF1, 0x5C, 0xC3, 0x02], 7),
+    ];
+    // Every site checked first: all three or none.
+    for &(rva, code, _) in &SITES {
+        let mut found = vec![0u8; code.len()];
+        // SAFETY: a read of the title's code through the kernel, which
+        // fails cleanly where nothing is mapped.
+        let read = unsafe {
+            ReadProcessMemory(GetCurrentProcess(), (base + rva) as *const _, found.as_mut_ptr().cast(), found.len(), std::ptr::null_mut())
+        } != 0;
+        if !read || found != code {
+            tracing::info!(rva = format_args!("{rva:#x}"), "the title's hang watchdog is not where this build has it: left as it is");
             return;
         }
-        jump.write(0x90);
-        jump.add(1).write(0x90);
-        VirtualProtect(jump.cast(), 2, old, &mut old);
-        FlushInstructionCache(GetCurrentProcess(), jump.cast(), 2);
     }
-    tracing::info!("the title's hang watchdog is quieted: a slow frame no longer ends the title");
+    for &(rva, _, jump) in &SITES {
+        let at = (base + rva + jump) as *mut u8;
+        let mut old = 0;
+        // SAFETY: two bytes of the title's own code, made writable for the
+        // store and given their protection back.
+        unsafe {
+            if VirtualProtect(at.cast(), 2, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+                tracing::warn!(rva = format_args!("{rva:#x}"), "the title's hang watchdog could not be quieted (protection)");
+                return;
+            }
+            at.write(0x90);
+            at.add(1).write(0x90);
+            VirtualProtect(at.cast(), 2, old, &mut old);
+            FlushInstructionCache(GetCurrentProcess(), at.cast(), 2);
+        }
+    }
+    tracing::info!("the title's hang watchdog is quieted (3 checks): a slow frame no longer ends the title");
 }
 
 pub fn main_image() -> Option<usize> {

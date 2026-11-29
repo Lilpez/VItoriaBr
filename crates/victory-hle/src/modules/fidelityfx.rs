@@ -18,16 +18,16 @@
 // Title code calls these through its import table.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{c_char, c_void, CStr};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
 use victory_gpu::object::Object;
-use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::core::Interface;
+use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 
-use crate::{HleModule, hle_export};
+use crate::{hle_export, HleModule};
 
 /// The PC build's upscaler, which has the five functions itself.
 const DLL: &str = "amd_fidelityfx_upscaler_dx12.dll";
@@ -177,8 +177,8 @@ pub(crate) fn serving() -> bool {
 fn load(dir: &Path) -> Result<(Host, String), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
-        LoadLibraryExW,
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+        LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
     // The search flags below want a full path.
     let path = std::path::absolute(dir.join(DLL)).map_err(|e| e.to_string())?;

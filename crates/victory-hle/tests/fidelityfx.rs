@@ -10,9 +10,9 @@ use std::ptr::{null, null_mut};
 use victory_gpu::object::{Iid, Object};
 use victory_loader::{ImportResolver, Resolution};
 use victory_pe::ImportSymbol;
+use windows::core::{Interface, GUID};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::{GUID, Interface};
 
 type This = *const Object;
 
@@ -152,7 +152,11 @@ fn half(bits: u16) -> f32 {
         31 => f32::NAN,
         e => (1.0 + frac / 1024.0) * 2f32.powi(e - 15),
     };
-    if sign == 1 { -value } else { value }
+    if sign == 1 {
+        -value
+    } else {
+        value
+    }
 }
 
 #[test]
